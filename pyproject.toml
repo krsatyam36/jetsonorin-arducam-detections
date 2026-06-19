@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.backends._legacy:_Backend"
 
 [project]
-name = "jetsonorin-utils"
+name = "jetsonorin-arducam-detections"
 version = "0.1.0"
-description = "Jetson Orin real-time detection stream server"
+description = "Jetson Orin remote control & ArduCam detection stream server"
 requires-python = ">=3.10"
 dependencies = [
     "flask>=3.0",

@@ -1,53 +1,81 @@
-# Jetson Orin Detection Stream
+# Jetson Orin ArduCam Detections
 
 ![Jetson](https://img.shields.io/badge/NVIDIA-Jetson-76B900?style=for-the-badge&logo=nvidia)
 ![Python](https://img.shields.io/badge/Python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54)
 ![OpenCV](https://img.shields.io/badge/opencv-%23white.svg?style=for-the-badge&logo=opencv&logoColor=white)
 ![YOLO](https://img.shields.io/badge/YOLO-00FFFF?style=for-the-badge&logo=YOLO&logoColor=black)
 
-Production-grade live video streaming with runtime-togglable face, motion, and YOLO object detection — built for NVIDIA Jetson Orin.
+Remote control & production-grade live video streaming with runtime-togglable face, motion, and YOLO object detection — built for NVIDIA Jetson Orin + ArduCam 12MP.
 
 ```
 pip install -r requirements.txt
-python3 src/stream.py
-# Open http://<JETSON_IP>:5000
+cp .env.example .env          # Set JETSON_HOST, JETSON_USER, JETSON_PASSWORD
+python3 remote-connections/connect_jetson.py
 ```
 
 ---
 
-## StreamServer
+## Quick Start
 
-```python
-+run(host, port)                                 # Start Flask server
-+GET /                                           # Web UI (HTML + JS)
-+GET /video_feed                                 # MJPEG stream (multipart/x-mixed-replace)
-+GET /snapshot                                   # Latest frame as JPEG download
+```bash
+# 1. Clone and install
+git clone https://github.com/krsatyam36/jetsonorin-arducam-detections.git
+cd jetsonorin-arducam-detections
+pip install -r requirements.txt
+
+# 2. Configure your Jetson connection
+cp .env.example .env
+# Edit .env with your Jetson's IP, username, and password
+
+# 3. Connect and control
+python3 remote-connections/connect_jetson.py
 ```
 
+The script opens an SSH terminal window and an interactive remote shell:
+
 ```
-         +---------+
-         | Browser |◄── MJPEG ── /video_feed
-         +---------+        │
-              │             ├── /snapshot
-              ▼             └── /status (JSON)
-         +------------+
-         | StreamServer|──► DetectionEngine.process_frame()
-         +------------+
+jetson> status         # Show board info, stream status, running processes
+jetson> stream         # Start/restart the MJPEG stream server
+jetson> detect         # Capture a test frame from the ArduCam
+jetson> ls             # List files on the Jetson
+jetson> <any command>  # Run any shell command remotely
+jetson> exit           # Disconnect
 ```
 
-Status, info, health, ping, uptime, detections, toggle, confidence, fps, ready
+---
 
-## DetectionEngine
+## Stream Server
 
-```python
-+process_frame(frame) : (np.ndarray, dict)      # Run all enabled detectors, return annotated frame
-+get_status() : dict                             # FPS, enabled flags, detection counts
-+set_confidence_threshold(threshold) : void        # Clamp 0.0–1.0
-+toggle_yolo(enabled) : void
-+toggle_face(enabled) : void
-+toggle_motion(enabled) : void
-+fps : float                                      # Property: current FPS
-```
+When the stream is running, open `http://<JETSON_IP>:5000` in a browser.
+
+| Route | Description |
+|-------|-------------|
+| `GET /` | Web UI with live MJPEG stream, status bar, FPS chart |
+| `GET /video_feed` | MJPEG stream (`multipart/x-mixed-replace`) |
+| `GET /snapshot` | Latest frame as JPEG download |
+| `GET /status` | JSON: FPS, detector toggles, detection counts |
+| `GET /health` | Health check |
+| `GET /uptime` | Server uptime in seconds |
+| `GET /toggle/<face/motion/human/all>` | Toggle detectors at runtime |
+| `GET /confidence/<up/down>` | Adjust confidence threshold (±0.05) |
+| `GET /fps/<15/30/60>` | Set target FPS |
+
+### Keyboard Shortcuts (on the Web UI)
+
+| Key | Action |
+|-----|--------|
+| `F` | Toggle face detection |
+| `M` | Toggle motion detection |
+| `H` | Toggle human (YOLO) detection |
+| `S` | Download snapshot |
+| `+` / `-` | Raise / lower confidence threshold |
+| `A` | Toggle all detectors on/off |
+| `T` | Toggle dark/light theme |
+| `1` / `2` / `3` | Set target FPS to 60 / 30 / 15 |
+
+---
+
+## Detection Engine Architecture
 
 ```
                     +------------------+
@@ -61,71 +89,33 @@ Status, info, health, ping, uptime, detections, toggle, confidence, fps, ready
                ┌─────────────┼─────────────┐
                ▼             ▼             ▼
          +----------+  +----------+  +-------------+
-         | YOLO     |  | Face     |  | Motion      │
-         | Backend  |  | Detector |  | Detector    │
+         | YOLO     |  | Face     |  | Motion      |
+         | Backend  |  | Detector |  | Detector    |
          +----------+  +----------+  +-------------+
          | detect() |  | detect() |  | detect()    |
          +----------+  +----------+  +-------------+
 ```
 
-All backends initialized at startup, default **OFF**. Toggling enables inference without restart.
+All three detectors initialise at startup but default to **OFF**. Toggle them at runtime from the web UI or keyboard without restarting.
 
-## YOLOBackend
+### YOLO Backends (Strategy Pattern)
 
-```python
-+detect(frame, confidence_threshold) : List[DetectionResult]
-+get_model_info() : dict
-```
+| Backend | Framework | Device | Use Case |
+|---------|-----------|--------|----------|
+| `UltralyticsBackend` | PyTorch (ultralytics) | CPU/CUDA | Dev & rapid prototyping |
+| `ONNXBackend` | onnxruntime-gpu | CUDA/GPU | Cross-platform deployment |
+| `TensorRTBackend` | TensorRT + PyCUDA | Jetson GPU | Max throughput on Jetson |
 
-**UltralyticsBackend** — Native PyTorch (YOLOv5–v11)
-```python
-+__init__(model_path, model_dir, device)
-```
-
-**ONNXBackend** — Cross-platform GPU inference
-```python
-+__init__(model_path, model_dir, class_names)
-```
-
-**TensorRTBackend** — Jetson-optimized inference
-```python
-+__init__(model_path, model_dir, class_names)
-```
-
-### DetectionResult
-
-```python
-+bbox : Tuple[int, int, int, int]                # (x1, y1, x2, y2)
-+confidence : float
-+class_id : int
-+class_name : str
-+x1, y1, x2, y2 : int                            # Properties
-+width, height : int
-+area : int
-+center : Tuple[int, int]
-```
-
-## FaceDetector
-
-```python
-+detect(frame, confidence_threshold) : List[DetectionResult]
-+get_info() : dict
-```
+### Face Detector
 
 | Method | Backend |
 |--------|---------|
 | `haar` | Haar cascade (CPU, lightweight) |
 | `dnn`  | OpenCV SSD (GPU, accurate) |
 
-Models auto-downloaded on first use.
+Models auto-download on first use.
 
-## MotionDetector
-
-```python
-+detect(frame) : List[DetectionResult]            # Returns motion regions as DetectionResult list
-+reset() : void                                   # Clear background model
-+get_info() : dict
-```
+### Motion Detector
 
 | Method | Description |
 |--------|-------------|
@@ -137,28 +127,57 @@ Motion detection runs every **3rd frame** to preserve FPS.
 
 ---
 
-## Keyboard Shortcuts
+## Project Structure
 
-| Key | Action |
-|-----|--------|
-| `F` | Toggle face detection |
-| `M` | Toggle motion detection |
-| `H` | Toggle human (YOLO) detection |
-| `S` | Download snapshot |
-| `+` / `-` | Raise / lower confidence threshold |
-| `A` | Toggle all detectors |
-| `T` | Toggle dark/light theme |
-| `1` / `2` / `3` | Set target FPS to 60 / 30 / 15 |
+```
+jetsonorin-arducam-detections/
+├── remote-connections/
+│   ├── connect_jetson.py      ← ENTRY POINT: run this on your laptop
+│   └── __init__.py
+├── src/
+│   ├── stream.py              ← Flask MJPEG stream server (runs on Jetson)
+│   ├── __main__.py
+│   ├── __init__.py
+│   └── detection/
+│       ├── detector.py        ← DetectionEngine orcherstrator
+│       ├── yolo_backend.py    ← Ultralytics/ONNX/TensorRT backends
+│       ├── face_detector.py   ← Haar/DNN face detection
+│       └── motion_detector.py ← MOG2/KNN/Frame-diff motion detection
+├── tests/
+│   └── test_api.py
+├── .env.example               ← Template — copy to .env and fill credentials
+├── .gitignore                 ← .env is excluded from version control
+├── pyproject.toml
+├── requirements.txt
+├── Makefile
+├── Dockerfile
+├── docker-compose.yml
+└── README.md
+```
 
-## Models
+---
 
-| YOLO11 | YOLOv8 | Target FPS |
-|--------|--------|------------|
-| 11n (Nano) | 8n (Nano) | 60 |
-| 11s (Small) | 8s (Small) | 30 |
-| 11m (Medium) | 8m (Medium) | 15 |
-| 11l (Large) | 8l (Large) | 10–25 |
-| 11x (X-Large) | 8x (X-Large) | 5–15 |
+## Configuration
+
+Copy `.env.example` to `.env` and set:
+
+```env
+# SSH connection for remote-connections/connect_jetson.py
+JETSON_HOST=192.168.1.9
+JETSON_PORT=22
+JETSON_USER=jetson1
+JETSON_PASSWORD=your_password
+
+# Stream server defaults (used when running stream.py directly)
+CAMERA_DEVICE=/dev/video0
+FRAME_WIDTH=1920
+FRAME_HEIGHT=1080
+FRAME_RATE=30
+YOLO_MODEL=yolo11n.pt
+CONFIDENCE_THRESHOLD=0.5
+```
+
+---
 
 ## Development
 
@@ -168,9 +187,19 @@ make run        # python3 src/stream.py
 make lint       # ruff check
 make test       # pytest -v
 make format     # ruff format
-make clean      # pyclean + coverage erase
-docker compose up --build  # Docker (requires nvidia-ctk)
+make clean      # pycache + coverage cleanup
+docker compose up --build  # Docker deployment (requires nvidia-ctk)
 ```
+
+---
+
+## Requirements
+
+- **Laptop:** Python 3.10+, `paramiko` for SSH control
+- **Jetson:** NVIDIA JetPack 6 (L4T r36.3+), Python 3.10+, Flask, OpenCV, Ultralytics/ONNX/TensorRT
+- **Camera:** ArduCam 12MP USB camera (or any UVC-compatible USB camera)
+
+---
 
 ## License
 
